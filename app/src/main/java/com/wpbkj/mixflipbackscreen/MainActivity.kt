@@ -5,7 +5,9 @@ package com.wpbkj.mixflipbackscreen
 
 import android.app.Presentation
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.RectF
 import android.graphics.drawable.AnimatedImageDrawable
@@ -16,6 +18,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -34,18 +37,27 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -55,34 +67,44 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import java.io.File
 import java.security.MessageDigest
 import kotlin.concurrent.thread
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +114,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -103,8 +126,6 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 class MainActivity : ComponentActivity() {
     private val displayManager by lazy { getSystemService(DisplayManager::class.java) }
-    private val transform = OuterTransform()
-
     private var presentation: Presentation? = null
     private var stateApplied = false
     private var projecting by mutableStateOf(false)
@@ -112,7 +133,6 @@ class MainActivity : ComponentActivity() {
     private var outerW = 1208f
     private var outerH = 1392f
     // 由实机照片校准（2026-12-24）：外屏两枚摄像头在投放态（旋转 180°）坐标系中的圆形遮挡。
-    // 外屏逻辑像素：上方镜头 (196,193) r=164，下方镜头 (195,562) r=163。
     private val cameraCircles = listOf(
         CameraCircle(196f, 193f, 164f),
         CameraCircle(195f, 562f, 163f)
@@ -126,23 +146,34 @@ class MainActivity : ComponentActivity() {
 
     private val historyDir by lazy { File(filesDir, "history").apply { mkdirs() } }
     private val historyPrefs by lazy { getSharedPreferences("outer_images", MODE_PRIVATE) }
-    private var historyFiles by mutableStateOf<List<File>>(emptyList())
-    private var currentFile: File? = null
-    private var previewBitmap by mutableStateOf<Bitmap?>(null)
-    private var previewAnimated by mutableStateOf<AnimatedImageDrawable?>(null)
-    private var previewVideoFile by mutableStateOf<File?>(null)
-    private var previewMediaWidth = 0
-    private var previewMediaHeight = 0
-    private var previewImageView: OuterImageView? = null
-    private var previewVideoView: OuterVideoView? = null
-    private var outerAnimated: AnimatedImageDrawable? = null
-    private var outerVideoView: OuterVideoView? = null
-    private var statusText by mutableStateOf("选择一张图片或视频开始预览")
+    private val scene = SceneState()
+    private val projectStore by lazy { ProjectStore(this) }
+    private var projects by mutableStateOf<List<ProjectInfo>>(emptyList())
+    private var currentProjectId by mutableStateOf<String?>(null)
+    private var pendingDeleteProjectId by mutableStateOf<String?>(null)
+    private var thumbGeneration = 0
+    private var previewStage: OuterStageView? = null
+    private var outerStage: OuterStageView? = null
+    private var textEditing by mutableStateOf(false)
+    private var editingText by mutableStateOf<TextItem?>(null)
+    private var textEditSnapshot: TextItem? = null
+    private var textEditIsNew = false
+    private var bgEditing by mutableStateOf(false)
+    private var bgEditSnapshot = android.graphics.Color.BLACK
+    private val textPrefs by lazy { getSharedPreferences("text_layers", MODE_PRIVATE) }
+    private val scenePrefs by lazy { getSharedPreferences("scene", MODE_PRIVATE) }
+    private val sceneSaveHandler = Handler(Looper.getMainLooper())
+    private val sceneSaveRunnable = Runnable { persistScene() }
+    private val sceneSaveListener: () -> Unit = { scheduleSceneSave() }
+    private var statusText by mutableStateOf("选择素材或添加文字开始预览")
     private var busy by mutableStateOf(false)
-    private var zoomPercent by mutableStateOf(100)
+    private var reconcilePending = false
+    private var screenQuarterDeg by mutableStateOf(0)
+    private var autoRotateTracking = false
     private var updateInfo by mutableStateOf<UpdateInfo?>(null)
     private var checkingUpdate = false
     private val updatePrefs by lazy { getSharedPreferences("app_updates", MODE_PRIVATE) }
+    private val projectionPrefs by lazy { getSharedPreferences(PROJECTION_PREFS, MODE_PRIVATE) }
 
     private val imagePicker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -156,6 +187,10 @@ class MainActivity : ComponentActivity() {
         override fun onDisplayRemoved(displayId: Int) {}
 
         override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                refreshAutoRotation()
+                return
+            }
             if (displayId != OUTER_DISPLAY_ID || !projecting) return
             val display = displayManager.getDisplay(OUTER_DISPLAY_ID) ?: return
             if (display.state == Display.STATE_ON && presentation?.isShowing != true) {
@@ -170,13 +205,36 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.isNavigationBarContrastEnforced = false
         refreshOuterGeometry()
-        transform.addListener { zoomPercent = (transform.userScale * 100f).roundToInt() }
         restoreHistory()
+        scene.addListener(sceneSaveListener)
         setContentView()
         autoCheckForUpdates()
         displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         Log.i(TAG, "displays=" + displayManager.displays.joinToString { "id=${it.displayId} state=${it.state}" })
         Log.i(TAG, "outer geometry ${outerW}x${outerH} cameras=$cameraCircles")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAutoRotation()
+        reconcileProjectionState()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        flushSceneSave()
+        if (isFinishing && !isChangingConfigurations) {
+            dismissPresentation()
+            val wasActive = stateApplied || projectionPrefs.getBoolean(KEY_PROJECTION_ACTIVE, false)
+            stateApplied = false
+            markProjectionInactive()
+            if (wasActive) {
+                thread(name = "stop-finish") {
+                    val r = DeviceState.reset()
+                    Log.i(TAG, "onStop finish reset=$r")
+                }
+            }
+        }
     }
 
     private fun refreshOuterGeometry() {
@@ -190,223 +248,239 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isAutoRotateEnabled(): Boolean = runCatching {
+        Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+    }.getOrDefault(false)
+
+    private fun currentDefaultDisplayRotation(): Int =
+        displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+
+    /** 开启系统自动旋转时，让整个画布内容跟随默认屏幕方向旋转；关闭后撤销自动旋转部分，保留手动旋转。 */
+    private fun refreshAutoRotation() {
+        val enabled = isAutoRotateEnabled()
+        autoRotateTracking = enabled
+        val desired = if (enabled) normalizeRotation(currentDefaultDisplayRotation() * 90f) else 0f
+        val stored = normalizeRotation(scene.autoRotation)
+        var delta = desired - stored
+        delta = ((delta % 360f) + 360f) % 360f
+        if (delta > 180f) delta -= 360f
+        if (abs(delta) >= 0.5f) {
+            scene.rotateAll(delta, outerW, outerH)
+            scene.autoRotation = desired
+            persistScene()
+            Log.i(TAG, "auto rotation desired=$desired delta=$delta")
+        } else if (abs(scene.autoRotation - desired) > 0.5f) {
+            scene.autoRotation = desired
+            persistScene()
+        }
+        val quarter = normalizeRotation(desired).toInt() % 360
+        if (screenQuarterDeg != quarter) screenQuarterDeg = quarter
+    }
+
+    /** 手动旋转：只旋转画面内容，摄像头区（外屏物理坐标）不动。 */
+    private fun rotateClockwise() {
+        if (busy || textEditing || bgEditing) return
+        scene.rotateAll(90f, outerW, outerH)
+        statusText = "画面已旋转 90°，摄像头区保持不变"
+        Log.i(TAG, "manual rotate 90 content only")
+    }
+
+    private fun markProjectionActive(active: Boolean) {
+        if (active) {
+            projectionPrefs.edit().putBoolean(KEY_PROJECTION_ACTIVE, true).apply()
+        } else {
+            markProjectionInactive()
+        }
+    }
+
+    private fun markProjectionInactive() {
+        projectionPrefs.edit().putBoolean(KEY_PROJECTION_ACTIVE, false).apply()
+    }
+
+    /**
+     * 应用重新进入时核对实际状态：如果外屏还亮着（例如被重新打开、上次未清理成功），
+     * 主动恢复设备状态；清理失败则保留“取消投放”按钮并提示，避免误显示“投放到外屏”。
+     */
+    private fun reconcileProjectionState() {
+        if (presentation?.isShowing == true) {
+            projecting = true
+            projectionPrefs.edit().putBoolean(KEY_PROJECTION_ACTIVE, true).apply()
+            return
+        }
+        val display = outerDisplay()
+        val displayOn = display?.state == Display.STATE_ON
+        val markedActive = projectionPrefs.getBoolean(KEY_PROJECTION_ACTIVE, false)
+        if (!displayOn && !markedActive && !stateApplied) return
+        if (busy) {
+            reconcilePending = true
+            return
+        }
+        busy = true
+        statusText = "正在检查上一次的外屏投放状态…"
+        thread(name = "projection-reconcile") {
+            val state = DeviceState.query()
+            val stale = displayOn || markedActive || state == "5"
+            if (!stale) {
+                runOnUiThread {
+                    busy = false
+                    stateApplied = false
+                    markProjectionInactive()
+                }
+                return@thread
+            }
+            val r = DeviceState.reset()
+            Log.i(TAG, "reconcile reset=$r state=$state displayOn=$displayOn markedActive=$markedActive")
+            runOnUiThread {
+                busy = false
+                if (r.ok) {
+                    stateApplied = false
+                    markProjectionInactive()
+                    statusText = "已关闭上一次未结束的外屏投放，可重新投放"
+                } else {
+                    stateApplied = true
+                    statusText = "外屏可能仍有内容（关闭失败：${r.message.take(100)}），请点“取消投放”重试"
+                }
+            }
+        }
+    }
+
+    private fun maybeReconcilePending() {
+        if (reconcilePending && !busy) {
+            reconcilePending = false
+            reconcileProjectionState()
+        }
+    }
+
     private fun setContentView() {
         setContent {
             val darkTheme = isSystemInDarkTheme()
             MiuixTheme(colors = if (darkTheme) darkColorScheme() else lightColorScheme()) {
                 var screen by remember { mutableStateOf(AppScreen.MAIN) }
-                BackHandler(enabled = screen != AppScreen.MAIN) {
-                    screen = if (screen == AppScreen.LICENSE) AppScreen.ABOUT else AppScreen.MAIN
-                }
-                when (screen) {
-                    AppScreen.MAIN -> Scaffold(
-                    modifier = Modifier.fillMaxSize(),
-                    topBar = {
-                        TopAppBar(
-                            title = "MIXFLIP外屏投放",
-                            actions = {
-                                IconButton(
-                                    onClick = { screen = AppScreen.ABOUT },
-                                    modifier = Modifier.offset(x = (-11).dp, y = (-3).dp)
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_info),
-                                        contentDescription = "关于",
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                        )
-                    },
-                    containerColor = MiuixTheme.colorScheme.background,
-                    contentWindowInsets = WindowInsets.safeDrawing
-                ) { innerPadding ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Card(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            cornerRadius = 24.dp,
-                            insideMargin = DpSize(12.dp, 12.dp),
-                            color = MiuixTheme.colorScheme.surfaceContainer
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (previewVideoFile != null) {
-                                    val file = previewVideoFile
-                                    if (file != null) {
-                                        AndroidView(
-                                            factory = { ctx ->
-                                                OuterVideoView(
-                                                    ctx,
-                                                    transform,
-                                                    interactive = true,
-                                                    showCameraMask = true,
-                                                    outerWidth = outerW,
-                                                    outerHeight = outerH,
-                                                    cameras = cameraCircles
-                                                )
-                                            },
-                                            update = { view ->
-                                                previewVideoView = view
-                                                view.setVideo(file)
-                                            },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(outerW / outerH)
-                                                .clip(RoundedCornerShape(14.dp))
-                                        )
-                                    }
-                                } else if (previewBitmap != null || previewAnimated != null) {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            OuterImageView(
-                                                ctx,
-                                                transform,
-                                                interactive = true,
-                                                showCameraMask = true,
-                                                outerWidth = outerW,
-                                                outerHeight = outerH,
-                                                cameras = cameraCircles
-                                            )
-                                        },
-                                        update = { view ->
-                                            previewImageView = view
-                                            val bitmap = previewBitmap
-                                            if (bitmap != null) {
-                                                view.setImage(bitmap)
-                                            } else {
-                                                view.setAnimatedDrawable(previewAnimated)
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(outerW / outerH)
-                                            .clip(RoundedCornerShape(14.dp))
-                                    )
-                                } else {
-                                    Text(
-                                        "尚未选择图片或视频",
-                                        style = MiuixTheme.textStyles.body2,
-                                        color = MiuixTheme.colorScheme.onBackgroundVariant
-                                    )
-                                }
-                            }
+                BackHandler(
+                    enabled = textEditing || bgEditing || pendingDeleteProjectId != null ||
+                        screen != AppScreen.MAIN
+                ) {
+                    when {
+                        textEditing -> cancelTextEditing()
+                        bgEditing -> cancelBackgroundEditing()
+                        pendingDeleteProjectId != null -> {
+                            pendingDeleteProjectId = null
+                            statusText = statusAfterScene()
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            statusText,
-                            style = MiuixTheme.textStyles.body2,
-                            textAlign = TextAlign.Center,
-                            color = MiuixTheme.colorScheme.onBackgroundVariant
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "外屏 ${outerW.toInt()}×${outerH.toInt()} · 缩放 $zoomPercent% · 拖动移动 / 双指缩放",
-                            style = MiuixTheme.textStyles.footnote2,
-                            color = MiuixTheme.colorScheme.onBackgroundVariant
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    imagePicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                    )
-                                },
-                                enabled = !busy,
-                                modifier = Modifier.weight(1f),
-                                text = if (hasPreviewMedia()) "更换素材" else "选择素材"
-                            )
-                            Button(
-                                onClick = { resetTransform() },
-                                enabled = !busy && hasPreviewMedia(),
-                                modifier = Modifier.weight(1f),
-                                text = "复位"
-                            )
-                            Button(
-                                onClick = { fitToSafeArea() },
-                                enabled = !busy && hasPreviewMedia(),
-                                modifier = Modifier.weight(1f),
-                                text = "避开镜头"
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = { if (projecting) cancelProjection() else startProjection() },
-                            enabled = !busy && hasPreviewMedia(),
-                            submit = !projecting,
-                            modifier = Modifier.fillMaxWidth(),
-                            text = if (projecting) "取消投放" else "投放到外屏"
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "历史素材",
-                                style = MiuixTheme.textStyles.title4,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (historyFiles.isNotEmpty()) {
-                                Text(
-                                    "长按删除",
-                                    style = MiuixTheme.textStyles.footnote2,
-                                    color = MiuixTheme.colorScheme.onBackgroundVariant
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        if (historyFiles.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(76.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(MiuixTheme.colorScheme.surfaceContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "设置过的图片或视频会显示在这里，长按可删除",
-                                    style = MiuixTheme.textStyles.footnote2,
-                                    color = MiuixTheme.colorScheme.onBackgroundVariant
-                                )
-                            }
-                        } else {
-                            LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                items(historyFiles, key = { it.name }) { file ->
-                                    HistoryThumbnail(
-                                        file = file,
-                                        selected = currentFile?.name == file.name,
-                                        onClick = { selectHistoryFile(file) },
-                                        onLongClick = { deleteHistory(file) }
-                                    )
-                                }
-                            }
-                        }
+                        screen == AppScreen.LICENSE -> screen = AppScreen.ABOUT
+                        else -> screen = AppScreen.MAIN
                     }
                 }
-                    AppScreen.ABOUT -> AboutScreen(
-                        onBack = { screen = AppScreen.MAIN },
-                        onOpenUrl = { openUrl(it) },
-                        onOpenLicense = { screen = AppScreen.LICENSE },
-                        onCheckUpdate = { checkForUpdate(manual = true) }
-                    )
-                    AppScreen.LICENSE -> LicenseScreen(onBack = { screen = AppScreen.ABOUT })
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = pendingDeleteProjectId != null && !textEditing && !bgEditing
+                        ) {
+                            pendingDeleteProjectId = null
+                            statusText = statusAfterScene()
+                        }
+                ) {
+                    when (screen) {
+                        AppScreen.MAIN -> Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            topBar = {
+                                TopAppBar(
+                                    title = "MIXFLIP外屏投放",
+                                    actions = {
+                                        IconButton(
+                                            onClick = { screen = AppScreen.ABOUT },
+                                            modifier = Modifier.offset(x = (-11).dp, y = (-3).dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_info),
+                                                contentDescription = "关于",
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                    }
+                                )
+                            },
+                            containerColor = MiuixTheme.colorScheme.background,
+                            contentWindowInsets = WindowInsets.safeDrawing
+                        ) { innerPadding ->
+                            val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+                            val previewAspect = if (screenQuarterDeg % 180 == 90) outerH / outerW else outerW / outerH
+                            if (isLandscape) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        MainPreviewCard(
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .aspectRatio(previewAspect, matchHeightConstraintsFirst = true)
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(end = 2.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        MainControls()
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    MainPreviewCard(modifier = Modifier.weight(1f).fillMaxWidth())
+                                    MainControls()
+                                }
+                            }
+                        }
+                        AppScreen.ABOUT -> AboutScreen(
+                            onBack = { screen = AppScreen.MAIN },
+                            onOpenUrl = { openUrl(it) },
+                            onOpenLicense = { screen = AppScreen.LICENSE },
+                            onCheckUpdate = { checkForUpdate(manual = true) }
+                        )
+                        AppScreen.LICENSE -> LicenseScreen(onBack = { screen = AppScreen.ABOUT })
+                    }
+                    if (textEditing) {
+                        val item = editingText ?: TextItem()
+                        TextEditorOverlay(
+                            item = item,
+                            onUpdate = { updated ->
+                                editingText = updated
+                                scene.updateText(updated.id) { updated }
+                            },
+                            onDone = { finishTextEditing() },
+                            onCancel = { cancelTextEditing() },
+                            onDelete = { deleteEditingText() }
+                        )
+                    }
+                    if (bgEditing) {
+                        BackgroundColorOverlay(
+                            backgroundColor = scene.backgroundColor,
+                            onPick = { scene.updateBackgroundColor(it) },
+                            onDone = { finishBackgroundEditing() },
+                            onCancel = { cancelBackgroundEditing() }
+                        )
+                    }
                 }
                 updateInfo?.let { info ->
                     UpdateDialog(
@@ -423,10 +497,434 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun MainPreviewCard(modifier: Modifier = Modifier) {
+        Card(
+            modifier = modifier,
+            cornerRadius = 24.dp,
+            insideMargin = DpSize(12.dp, 12.dp),
+            color = MiuixTheme.colorScheme.surfaceContainer
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                val hasContent = scene.hasContent
+                val quarterTurn = screenQuarterDeg % 180 == 90
+                val previewAspect = if (quarterTurn) outerH / outerW else outerW / outerH
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val containerW = maxWidth
+                    val containerH = maxHeight
+                    val targetW: Dp
+                    val targetH: Dp
+                    if (containerW / containerH > previewAspect) {
+                        targetH = containerH
+                        targetW = containerH * previewAspect
+                    } else {
+                        targetW = containerW
+                        targetH = containerW / previewAspect
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(targetW, targetH)
+                            .clip(RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                RotatedStageFrame(
+                                    context = ctx,
+                                    scene = scene,
+                                    interactive = true,
+                                    showCameraMask = true,
+                                    outerWidth = outerW,
+                                    outerHeight = outerH,
+                                    cameras = cameraCircles,
+                                    historyDir = historyDir,
+                                    rotationProvider = { screenQuarterDeg.toFloat() },
+                                    onEditText = { id -> openTextEditorFor(id) },
+                                    onBackgroundTap = {
+                                        if (pendingDeleteProjectId != null) {
+                                            pendingDeleteProjectId = null
+                                            statusText = statusAfterScene()
+                                        }
+                                    }
+                                ).also { frame -> previewStage = frame.stage }
+                            },
+                            update = { frame ->
+                                previewStage = frame.stage
+                                frame.refreshRotation()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                if (!hasContent) {
+                    Text(
+                        "选择素材或添加文字",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun MainControls(modifier: Modifier = Modifier) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                statusText,
+                style = MiuixTheme.textStyles.body2,
+                textAlign = TextAlign.Center,
+                color = MiuixTheme.colorScheme.onBackgroundVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "外屏 ${outerW.toInt()}×${outerH.toInt()} · 点击素材选择焦点 · 双指缩放/旋转 · 双击文字编辑",
+                style = MiuixTheme.textStyles.footnote2,
+                textAlign = TextAlign.Center,
+                color = MiuixTheme.colorScheme.onBackgroundVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CompactToolButton(
+                    iconRes = R.drawable.ic_tool_media,
+                    label = "添加素材",
+                    enabled = !busy && !textEditing && !bgEditing,
+                    onClick = {
+                        imagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    }
+                )
+                CompactToolButton(
+                    iconRes = R.drawable.ic_tool_text,
+                    label = "添加文字",
+                    enabled = !busy && !textEditing && !bgEditing,
+                    onClick = { addText() }
+                )
+                CompactToolButton(
+                    iconRes = R.drawable.ic_tool_rotate,
+                    label = "旋转90°",
+                    enabled = !busy && !textEditing && !bgEditing && scene.hasContent,
+                    onClick = { rotateClockwise() }
+                )
+                CompactToolButton(
+                    iconRes = R.drawable.ic_tool_avoid,
+                    label = "避让镜头",
+                    enabled = !busy && !textEditing && !bgEditing && scene.hasContent,
+                    onClick = { fitToSafeArea() }
+                )
+                CompactToolButton(
+                    iconRes = R.drawable.ic_tool_bgcolor,
+                    label = "背景色",
+                    enabled = !busy && !textEditing && !bgEditing,
+                    onClick = { openBackgroundEditor() }
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = { if (projecting || stateApplied) cancelProjection() else startProjection() },
+                enabled = !busy && !textEditing && !bgEditing && scene.hasContent,
+                submit = !(projecting || stateApplied),
+                modifier = Modifier.fillMaxWidth(),
+                text = if (projecting || stateApplied) "取消投放" else "投放到外屏"
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "历史",
+                    style = MiuixTheme.textStyles.title4,
+                    modifier = Modifier.weight(1f)
+                )
+                if (projects.isNotEmpty()) {
+                    Text(
+                    if (pendingDeleteProjectId != null) "取消删除" else "长按删除",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = if (pendingDeleteProjectId != null) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.onBackgroundVariant
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            enabled = pendingDeleteProjectId != null && !busy
+                        ) {
+                            pendingDeleteProjectId = null
+                            statusText = statusAfterScene()
+                        }
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(
+                    "新建项目",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !busy && !textEditing && !bgEditing) {
+                            pendingDeleteProjectId = null
+                            newProject()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            if (projects.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(76.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "保存过的项目会显示在这里，长按可删除",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant
+                    )
+                }
+            } else {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    items(projects, key = { it.id }) { project ->
+                        ProjectThumbnail(
+                            project = project,
+                            selected = project.id == currentProjectId,
+                            deleting = pendingDeleteProjectId == project.id,
+                            onClick = {
+                                pendingDeleteProjectId = null
+                                selectProject(project)
+                            },
+                            onLongClick = {
+                                pendingDeleteProjectId = project.id
+                                statusText = "再次点击垃圾桶图标确认删除项目"
+                            },
+                            onConfirmDelete = {
+                                pendingDeleteProjectId = null
+                                deleteProject(project)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun CompactToolButton(
+        iconRes: Int,
+        label: String,
+        enabled: Boolean,
+        onClick: () -> Unit
+    ) {
+        val color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = if (enabled) 1f else 0.35f)
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = label,
+                tint = color,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                label,
+                style = MiuixTheme.textStyles.footnote2,
+                color = color,
+                maxLines = 1
+            )
+        }
+    }
+
     private fun currentVersionName(): String =
         runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "0"
+
+    private fun addText() {
+        if (busy || textEditing) return
+        val item = TextItem(
+            text = "",
+            x = outerW / 2f,
+            y = outerH / 2f,
+            fontSize = 96f,
+            color = android.graphics.Color.WHITE,
+            bold = true,
+            shadow = true
+        )
+        scene.addText(item)
+        val saved = scene.findText(item.id) ?: item
+        textEditIsNew = true
+        editingText = saved
+        textEditSnapshot = saved
+        textEditing = true
+    }
+
+    private fun openTextEditorFor(id: String) {
+        if (busy) return
+        val current = scene.findText(id) ?: return
+        textEditIsNew = false
+        editingText = current
+        textEditSnapshot = current
+        textEditing = true
+    }
+
+    private fun cancelTextEditing() {
+        val item = editingText
+        if (item != null) {
+            if (textEditIsNew) {
+                scene.removeComponent(Selection(true, item.id))
+            } else {
+                val snapshot = textEditSnapshot
+                if (snapshot != null) scene.updateText(item.id) { snapshot }
+            }
+        }
+        editingText = null
+        textEditSnapshot = null
+        textEditIsNew = false
+        textEditing = false
+        flushSceneSave()
+        statusText = statusAfterScene()
+    }
+
+    private fun finishTextEditing() {
+        val item = editingText
+        if (item != null) {
+            if (item.text.isBlank()) {
+                scene.removeComponent(Selection(true, item.id))
+            } else {
+                scene.updateText(item.id) { it.copy(text = it.text.trim()) }
+            }
+        }
+        editingText = null
+        textEditSnapshot = null
+        textEditIsNew = false
+        textEditing = false
+        flushSceneSave()
+        statusText = statusAfterScene()
+    }
+
+    private fun deleteEditingText() {
+        val item = editingText
+        if (item != null) {
+            scene.removeComponent(Selection(true, item.id))
+        }
+        editingText = null
+        textEditSnapshot = null
+        textEditIsNew = false
+        textEditing = false
+        flushSceneSave()
+        statusText = statusAfterScene()
+        Toast.makeText(this, "文字已删除", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openBackgroundEditor() {
+        if (busy || bgEditing) return
+        bgEditSnapshot = scene.backgroundColor
+        bgEditing = true
+    }
+
+    private fun finishBackgroundEditing() {
+        bgEditing = false
+        flushSceneSave()
+        statusText = if (scene.hasContent) "背景颜色已更新" else statusAfterScene()
+    }
+
+    private fun cancelBackgroundEditing() {
+        scene.updateBackgroundColor(bgEditSnapshot)
+        bgEditing = false
+        flushSceneSave()
+        statusText = statusAfterScene()
+    }
+
+    private fun statusAfterScene(): String =
+        if (scene.hasContent) PREVIEW_HINT else "选择素材或添加文字开始预览"
+
+    private fun scheduleSceneSave() {
+        sceneSaveHandler.removeCallbacks(sceneSaveRunnable)
+        sceneSaveHandler.postDelayed(sceneSaveRunnable, 350L)
+    }
+
+    private fun flushSceneSave() {
+        sceneSaveHandler.removeCallbacks(sceneSaveRunnable)
+        persistScene()
+    }
+
+    private fun persistScene() {
+        val json = scene.toStorageJson()
+        scenePrefs.edit().putString(KEY_SCENE, json).apply()
+        if (scene.hasContent) {
+            var id = currentProjectId
+            if (id == null) {
+                id = projectStore.newId()
+                currentProjectId = id
+                scenePrefs.edit().putString(KEY_CURRENT_PROJECT, id).apply()
+            }
+            projectStore.saveProject(id, json, System.currentTimeMillis())
+            scheduleThumbnail(id, json)
+            projects = projectStore.listProjects()
+        } else if (currentProjectId != null) {
+            val id = currentProjectId!!
+            currentProjectId = null
+            scenePrefs.edit().remove(KEY_CURRENT_PROJECT).apply()
+            projectStore.deleteProject(id)
+            projects = projectStore.listProjects()
+            cleanupUnreferencedAssets()
+        }
+    }
+
+    private fun scheduleThumbnail(projectId: String, sceneJson: String) {
+        val gen = ++thumbGeneration
+        thread(name = "project-thumb-$gen") {
+            val bitmap = renderSceneThumbnail(sceneJson, historyDir)
+            if (gen != thumbGeneration) return@thread
+            if (bitmap != null && projectStore.exists(projectId)) {
+                projectStore.saveThumbnail(projectId, bitmap)
+            }
+            runOnUiThread { projects = projectStore.listProjects() }
+        }
+    }
+
+    private fun cleanupUnreferencedAssets() {
+        val sceneNames = scene.medias.map { it.fileName }.toSet()
+        thread(name = "cleanup-assets") {
+            val keep = projectStore.allReferencedMediaNames() + sceneNames
+            historyDir.listFiles()?.forEach { f ->
+                if (f.isFile && !f.name.endsWith(".part") &&
+                    !f.name.startsWith("tmp_") && f.name !in keep
+                ) {
+                    f.delete()
+                }
+            }
+        }
+    }
 
     private fun autoCheckForUpdates() {
         val lastCheck = updatePrefs.getLong(KEY_UPDATE_LAST_CHECK, 0L)
@@ -479,165 +977,193 @@ class MainActivity : ComponentActivity() {
             ?: displayManager.displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
 
     private fun restoreHistory() {
-        val files = readHistoryFiles()
-        historyFiles = files
-        val keep = files.map { it.name }.toSet()
+        projects = projectStore.listProjects()
         historyDir.listFiles()?.forEach { f ->
-            if (f.isFile && (f.name.endsWith(".part") || f.name !in keep)) f.delete()
+            if (f.isFile && (f.name.endsWith(".part") || f.name.startsWith("tmp_"))) f.delete()
         }
+        scene.clear()
+        val savedId = scenePrefs.getString(KEY_CURRENT_PROJECT, null)
+        if (savedId != null && projectStore.exists(savedId)) {
+            val json = projectStore.loadSceneJson(savedId)
+            val restored = !json.isNullOrBlank() &&
+                scene.loadFromStorageJson(json) { name -> File(historyDir, name).isFile }
+            if (restored) {
+                currentProjectId = savedId
+                scene.setSelected(null)
+                projects = projectStore.listProjects()
+                statusText = statusAfterScene()
+                busy = false
+                Log.i(TAG, "restored project $savedId medias=${scene.medias.size} texts=${scene.texts.size}")
+                cleanupUnreferencedAssets()
+                maybeReconcilePending()
+                return
+            }
+        }
+        val savedScene = scenePrefs.getString(KEY_SCENE, null)
+        if (!savedScene.isNullOrBlank() &&
+            scene.loadFromStorageJson(savedScene) { name -> File(historyDir, name).isFile } &&
+            scene.hasContent
+        ) {
+            scene.setSelected(null)
+            currentProjectId = null
+            persistScene()
+            statusText = "已恢复上一次的项目"
+            Log.i(TAG, "migrated scene to project medias=${scene.medias.size} texts=${scene.texts.size}")
+            cleanupUnreferencedAssets()
+            maybeReconcilePending()
+            return
+        }
+        // 从 v1.2 的单素材 + 单文字存档迁移为一个项目。
+        val files = readHistoryFiles()
         val target = files.firstOrNull { it.name == historyPrefs.getString(KEY_LAST, null) }
             ?: files.firstOrNull()
         if (target == null) {
-            statusText = "选择一张图片或视频开始预览"
+            val oldText = textItemFromStorage(textPrefs.getString(KEY_TEXT_ONLY, null))
+            if (oldText != null && oldText.text.isNotEmpty()) scene.addText(oldText)
+            scene.setSelected(null)
+            scenePrefs.edit().remove(KEY_CURRENT_PROJECT).apply()
+            currentProjectId = null
+            persistScene()
+            statusText = if (scene.hasContent) "已恢复项目" else "选择素材或添加文字开始预览"
+            cleanupUnreferencedAssets()
+            maybeReconcilePending()
             return
         }
         busy = true
         statusText = "正在恢复上一次设置的素材…"
         thread {
-            val media = decodeMediaFromFile(target, (outerW * 2).toInt(), (outerH * 2).toInt())
+            val dims = readMediaSize(target)
+            val oldText = textItemFromStorage(textPrefs.getString("media:${target.name}", null))
+                ?: textItemFromStorage(textPrefs.getString(KEY_TEXT_ONLY, null))
             runOnUiThread {
                 busy = false
-                if (media == null) {
+                if (dims.first <= 0 || dims.second <= 0) {
                     statusText = "上一次的素材无法读取，请重新选择"
+                    maybeReconcilePending()
                     return@runOnUiThread
                 }
-                currentFile = target
-                applyPreviewMedia(media)
-                resetTransform()
-                if (historyFiles.firstOrNull()?.name != target.name) {
-                    historyFiles = listOf(target) + historyFiles.filter { it.name != target.name }
-                }
-                persistHistory(target.name)
+                val (bw, bh) = fitBaseSize(dims.first, dims.second)
+                scene.addMedia(
+                    MediaItem(
+                        fileName = target.name,
+                        isVideo = isVideoFile(target),
+                        baseWidth = bw,
+                        baseHeight = bh,
+                        x = outerW / 2f,
+                        y = outerH / 2f
+                    )
+                )
+                if (oldText != null && oldText.text.isNotEmpty()) scene.addText(oldText)
+                scene.setSelected(null)
+                currentProjectId = null
+                scenePrefs.edit().remove(KEY_CURRENT_PROJECT).apply()
+                persistScene()
+                cleanupUnreferencedAssets()
                 statusText = PREVIEW_HINT
-                Log.i(TAG, "restored last media ${target.name}")
+                Log.i(TAG, "migrated v1.2 media ${target.name}")
+                maybeReconcilePending()
             }
+        }
+    }
+
+    private fun fitBaseSize(width: Int, height: Int): Pair<Float, Float> {
+        val scale = min(outerW / width.coerceAtLeast(1), outerH / height.coerceAtLeast(1))
+        return (width * scale).coerceAtLeast(1f) to (height * scale).coerceAtLeast(1f)
+    }
+
+    private fun readMediaSize(file: File): Pair<Int, Int> {
+        if (isVideoFile(file)) return readVideoSize(file)
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else 0 to 0
+        } catch (t: Throwable) {
+            Log.e(TAG, "readMediaSize failed file=${file.name}", t)
+            0 to 0
         }
     }
 
     private fun importMedia(uri: Uri) {
-        dismissPresentation()
-        val needReset = stateApplied
-        busy = true
-        statusText = "正在读取素材…"
-        thread {
-            var resetOk = true
-            if (needReset) {
-                val r = DeviceState.reset()
-                resetOk = r.ok
-                Log.i(TAG, "reset before decode=$r")
-            }
-            val file = saveMediaToHistory(uri)
-            val media = file?.let { decodeMediaFromFile(it, (outerW * 2).toInt(), (outerH * 2).toInt()) }
-            runOnUiThread {
-                if (needReset && resetOk) stateApplied = false
-                busy = false
-                if (file == null || media == null) {
-                    statusText = "素材读取失败"
-                    return@runOnUiThread
-                }
-                currentFile = file
-                applyPreviewMedia(media)
-                resetTransform()
-                historyFiles = (listOf(file) + historyFiles.filter { it.name != file.name })
-                    .distinctBy { it.name }
-                    .take(MAX_HISTORY)
-                persistHistory(file.name)
-                trimHistoryFiles()
-                statusText = PREVIEW_HINT
-            }
-        }
-    }
-
-    private fun selectHistoryFile(file: File) {
-        if (busy || !file.isFile) return
-        if (currentFile?.name == file.name && hasPreviewMedia()) {
-            if (historyFiles.firstOrNull()?.name != file.name) {
-                historyFiles = listOf(file) + historyFiles.filter { it.name != file.name }
-            }
-            persistHistory(file.name)
-            return
-        }
-        loadMediaFile(file, moveToFront = true)
-    }
-
-    private fun loadMediaFile(file: File, moveToFront: Boolean) {
-        dismissPresentation()
-        val needReset = stateApplied
-        busy = true
-        statusText = "正在读取素材…"
-        thread {
-            var resetOk = true
-            if (needReset) {
-                val r = DeviceState.reset()
-                resetOk = r.ok
-                Log.i(TAG, "reset before decode=$r")
-            }
-            val media = decodeMediaFromFile(file, (outerW * 2).toInt(), (outerH * 2).toInt())
-            runOnUiThread {
-                if (needReset && resetOk) stateApplied = false
-                busy = false
-                if (media == null) {
-                    statusText = "素材读取失败"
-                    return@runOnUiThread
-                }
-                currentFile = file
-                applyPreviewMedia(media)
-                resetTransform()
-                if (moveToFront) {
-                    historyFiles = (listOf(file) + historyFiles.filter { it.name != file.name })
-                        .distinctBy { it.name }
-                        .take(MAX_HISTORY)
-                    trimHistoryFiles()
-                }
-                persistHistory(file.name)
-                statusText = PREVIEW_HINT
-                Log.i(TAG, "loaded history media ${file.name}")
-            }
-        }
-    }
-
-    private fun deleteHistory(file: File) {
         if (busy) return
-        if (currentFile?.name != file.name) {
-            file.delete()
-            historyFiles = historyFiles.filter { it.name != file.name }
-            persistHistory(currentFile?.name)
-            statusText = "已删除历史素材"
-            return
-        }
-        val remaining = historyFiles.filter { it.name != file.name }
-        dismissPresentation()
+        flushSceneSave()
         busy = true
-        statusText = "正在删除…"
+        statusText = "正在读取素材…"
         thread {
-            if (stateApplied) {
-                val r = DeviceState.reset()
-                Log.i(TAG, "reset before delete=$r")
-                if (r.ok) stateApplied = false
-            }
-            file.delete()
-            val next = remaining.firstOrNull()
-            val nextMedia = next?.let {
-                decodeMediaFromFile(it, (outerW * 2).toInt(), (outerH * 2).toInt())
-            }
+            val file = saveMediaToHistory(uri)
+            val dims = file?.let { readMediaSize(it) } ?: (0 to 0)
             runOnUiThread {
                 busy = false
-                historyFiles = remaining
-                currentFile = if (nextMedia != null) next else null
-                if (nextMedia != null) {
-                    applyPreviewMedia(nextMedia)
-                    resetTransform()
-                } else {
-                    clearPreviewMedia()
+                maybeReconcilePending()
+                if (file == null || dims.first <= 0 || dims.second <= 0) {
+                    statusText = "素材读取失败"
+                    return@runOnUiThread
                 }
-                persistHistory(currentFile?.name)
-                statusText = if (nextMedia != null) {
-                    "已删除，已切换到下一项历史素材"
-                } else {
-                    "已删除，可选择一张新图片或视频"
-                }
+                val (bw, bh) = fitBaseSize(dims.first, dims.second)
+                scene.addMedia(
+                    MediaItem(
+                        fileName = file.name,
+                        isVideo = isVideoFile(file),
+                        baseWidth = bw,
+                        baseHeight = bh,
+                        x = outerW / 2f,
+                        y = outerH / 2f
+                    )
+                )
+                persistScene()
+                statusText = "已添加素材，可拖动/双指缩放旋转"
+                Log.i(TAG, "imported media ${file.name} size=${dims.first}x${dims.second}")
             }
         }
+    }
+
+    private fun newProject() {
+        if (busy || textEditing || bgEditing) return
+        pendingDeleteProjectId = null
+        flushSceneSave()
+        currentProjectId = null
+        scenePrefs.edit().remove(KEY_CURRENT_PROJECT).apply()
+        scene.clear()
+        scenePrefs.edit().putString(KEY_SCENE, scene.toStorageJson()).apply()
+        projects = projectStore.listProjects()
+        statusText = "新项目：请添加素材或文字"
+    }
+
+    private fun selectProject(project: ProjectInfo) {
+        if (busy || textEditing || bgEditing) return
+        pendingDeleteProjectId = null
+        flushSceneSave()
+        val json = projectStore.loadSceneJson(project.id) ?: return
+        val ok = scene.loadFromStorageJson(json) { name -> File(historyDir, name).isFile }
+        if (!ok) {
+            statusText = "项目读取失败"
+            return
+        }
+        currentProjectId = project.id
+        scene.setSelected(null)
+        scenePrefs.edit()
+            .putString(KEY_CURRENT_PROJECT, project.id)
+            .putString(KEY_SCENE, json)
+            .apply()
+        projectStore.saveProject(project.id, json, System.currentTimeMillis())
+        projects = projectStore.listProjects()
+        scheduleThumbnail(project.id, json)
+        statusText = "已打开项目"
+        Log.i(TAG, "loaded project ${project.id} medias=${scene.medias.size} texts=${scene.texts.size}")
+    }
+
+    private fun deleteProject(project: ProjectInfo) {
+        if (busy) return
+        pendingDeleteProjectId = null
+        if (project.id == currentProjectId) {
+            currentProjectId = null
+            scenePrefs.edit().remove(KEY_CURRENT_PROJECT).apply()
+            scene.clear()
+            scenePrefs.edit().putString(KEY_SCENE, scene.toStorageJson()).apply()
+        }
+        projectStore.deleteProject(project.id)
+        projects = projectStore.listProjects()
+        cleanupUnreferencedAssets()
+        statusText = if (scene.hasContent) "已删除项目" else "已删除项目，可重新开始"
     }
 
     private fun extensionForUri(uri: Uri): String {
@@ -700,108 +1226,6 @@ class MainActivity : ComponentActivity() {
             .take(MAX_HISTORY)
     }
 
-    private fun persistHistory(lastName: String?) {
-        val editor = historyPrefs.edit()
-            .putString(KEY_HISTORY, historyFiles.joinToString("\n") { it.name })
-        if (lastName != null) editor.putString(KEY_LAST, lastName) else editor.remove(KEY_LAST)
-        editor.apply()
-    }
-
-    private fun trimHistoryFiles() {
-        val keep = historyFiles.map { it.name }.toSet()
-        historyDir.listFiles()?.forEach { f ->
-            if (f.isFile && f.name !in keep) f.delete()
-        }
-    }
-
-    private fun hasPreviewMedia(): Boolean =
-        previewBitmap != null || previewAnimated != null || previewVideoFile != null
-
-    private fun clearPreviewMedia() {
-        previewVideoView?.release()
-        previewVideoView = null
-        previewAnimated?.let {
-            it.stop()
-            it.callback = null
-        }
-        previewAnimated = null
-        previewBitmap = null
-        previewVideoFile = null
-        previewMediaWidth = 0
-        previewMediaHeight = 0
-    }
-
-    private fun applyPreviewMedia(media: LoadedMedia) {
-        previewVideoView?.release()
-        previewVideoView = null
-        previewAnimated?.let {
-            it.stop()
-            it.callback = null
-        }
-        previewAnimated = null
-        previewBitmap = null
-        previewVideoFile = null
-        previewMediaWidth = media.width
-        previewMediaHeight = media.height
-        when (media) {
-            is LoadedMedia.Still -> previewBitmap = media.bitmap
-            is LoadedMedia.Animated -> previewAnimated = media.drawable
-            is LoadedMedia.Video -> previewVideoFile = media.file
-        }
-    }
-
-    private fun decodeMediaFromFile(file: File, maxWidth: Int, maxHeight: Int): LoadedMedia? {
-        if (isVideoFile(file)) {
-            val (w, h) = readVideoSize(file)
-            if (w <= 0 || h <= 0) return null
-            return LoadedMedia.Video(file, w, h)
-        }
-        return try {
-            val source = ImageDecoder.createSource(file)
-            val drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-                if (!info.isAnimated) {
-                    val w = info.size.width
-                    val h = info.size.height
-                    if (w > 0 && h > 0 && maxWidth > 0 && maxHeight > 0) {
-                        val scale = minOf(maxWidth.toFloat() / w, maxHeight.toFloat() / h, 1f)
-                        if (scale < 1f) {
-                            decoder.setTargetSize(
-                                (w * scale).toInt().coerceAtLeast(1),
-                                (h * scale).toInt().coerceAtLeast(1)
-                            )
-                        }
-                    }
-                }
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-            when (drawable) {
-                is AnimatedImageDrawable -> {
-                    drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                    LoadedMedia.Animated(drawable)
-                }
-                is BitmapDrawable -> drawable.bitmap?.let { LoadedMedia.Still(it) }
-                else -> null
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "decodeMediaFromFile failed file=${file.name}", t)
-            null
-        }
-    }
-
-    private fun decodeAnimatedDrawable(file: File): AnimatedImageDrawable? {
-        return try {
-            val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-            (drawable as? AnimatedImageDrawable)?.also {
-                it.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "decodeAnimatedDrawable failed file=${file.name}", t)
-            null
-        }
-    }
-
     private fun readVideoSize(file: File): Pair<Int, Int> {
         val retriever = MediaMetadataRetriever()
         return try {
@@ -829,67 +1253,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun decodeBitmap(file: File, maxWidth: Int, maxHeight: Int): Bitmap? {
-        return try {
-            val source = ImageDecoder.createSource(file)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                val w = info.size.width
-                val h = info.size.height
-                if (w > 0 && h > 0 && maxWidth > 0 && maxHeight > 0) {
-                    val scale = minOf(maxWidth.toFloat() / w, maxHeight.toFloat() / h, 1f)
-                    if (scale < 1f) {
-                        decoder.setTargetSize(
-                            (w * scale).toInt().coerceAtLeast(1),
-                            (h * scale).toInt().coerceAtLeast(1)
-                        )
-                    }
-                }
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "decodeBitmap failed", t)
-            null
-        }
-    }
-
-    private fun resetTransform() {
-        transform.userScale = 1f
-        transform.tx = 0f
-        transform.ty = 0f
-        transform.notifyChanged()
-    }
-
-    /** 在摄像头右侧条带与下方条带中选能放得更大的一块，把图片完整放进其中。 */
+    /** 在摄像头右侧条带与下方条带中选能放得更大的一块，把整个组合完整放进其中。 */
     private fun fitToSafeArea() {
-        val mediaW = previewMediaWidth
-        val mediaH = previewMediaHeight
-        if (mediaW <= 0 || mediaH <= 0) return
-        val baseScale = min(outerW / mediaW, outerH / mediaH)
+        if (busy || !scene.hasContent) return
+        val bounds = scene.sceneBounds(outerW) ?: return
+        if (bounds.width() <= 1f || bounds.height() <= 1f) return
         val candidates = listOf(
-            RectF(cameraAvoidRect.right, 0f, outerW, outerH),
-            RectF(0f, cameraAvoidRect.bottom, outerW, outerH)
+            RectF(cameraAvoidRect.right + 12f, 12f, outerW - 12f, outerH - 12f),
+            RectF(12f, cameraAvoidRect.bottom + 12f, outerW - 12f, outerH - 12f)
         )
         var best: RectF? = null
-        var bestScale = 0f
+        var bestFactor = 0f
         for (rect in candidates) {
             if (rect.width() <= 0f || rect.height() <= 0f) continue
-            val usableW = (rect.width() - 24f).coerceAtLeast(1f)
-            val usableH = (rect.height() - 24f).coerceAtLeast(1f)
-            val s = min(usableW / mediaW, usableH / mediaH)
-            if (s > bestScale) {
-                bestScale = s
+            val factor = min(rect.width() / bounds.width(), rect.height() / bounds.height())
+            if (factor > bestFactor) {
+                bestFactor = factor
                 best = rect
             }
         }
         if (best == null) return
-        transform.userScale = (bestScale / baseScale).coerceIn(0.2f, 6f)
-        transform.tx = best.centerX() - outerW / 2f
-        transform.ty = best.centerY() - outerH / 2f
-        transform.notifyChanged()
+        scene.fitAllToRect(best, outerW)
+        persistScene()
+        statusText = "已整体避让摄像头区，可继续调整"
     }
 
     private fun startProjection() {
-        if (!hasPreviewMedia() || busy) return
+        if (!scene.hasContent || busy || textEditing || bgEditing) return
         busy = true
         statusText = "正在开启外屏…如弹出 Root 授权请允许"
         thread {
@@ -920,6 +1310,7 @@ class MainActivity : ComponentActivity() {
                 stateApplied = true
                 busy = false
                 showPresentation(display)
+                if (projecting) markProjectionActive(true)
                 statusText = "已投放到外屏（${display.width}×${display.height}）· 可继续拖动预览实时调整"
             }
         }
@@ -928,6 +1319,7 @@ class MainActivity : ComponentActivity() {
     private fun cancelProjection() {
         dismissPresentation()
         if (!stateApplied) {
+            markProjectionInactive()
             statusText = "已取消投放，可继续调整后重新投放"
             return
         }
@@ -937,7 +1329,10 @@ class MainActivity : ComponentActivity() {
             val r = DeviceState.reset()
             Log.i(TAG, "reset state=$r")
             runOnUiThread {
-                if (r.ok) stateApplied = false
+                if (r.ok) {
+                    stateApplied = false
+                    markProjectionInactive()
+                }
                 busy = false
                 statusText = if (r.ok) "已取消投放，可继续调整后重新投放" else "关闭外屏失败：${r.message.take(120)}"
             }
@@ -952,69 +1347,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun releaseOuterMedia() {
-        outerVideoView?.release()
-        outerVideoView = null
-        outerAnimated?.let {
-            it.stop()
-            it.callback = null
-        }
-        outerAnimated = null
+        outerStage = null
     }
 
     private fun showPresentation(display: Display) {
-        if (!hasPreviewMedia()) return
+        if (!scene.hasContent) return
         try {
             presentation?.dismiss()
             releaseOuterMedia()
             val p = Presentation(this, display, android.R.style.Theme_DeviceDefault_NoActionBar)
-            val view: View = if (previewVideoFile != null) {
-                val start = previewVideoView?.currentPositionMs() ?: 0
-                val videoView = OuterVideoView(
-                    this,
-                    transform,
-                    interactive = false,
-                    showCameraMask = false,
-                    outerWidth = outerW,
-                    outerHeight = outerH,
-                    cameras = cameraCircles,
-                    muted = true
-                )
-                videoView.setVideo(previewVideoFile!!, start)
-                outerVideoView = videoView
-                videoView
-            } else {
-                val imageView = OuterImageView(
-                    this,
-                    transform,
-                    interactive = false,
-                    showCameraMask = false,
-                    outerWidth = outerW,
-                    outerHeight = outerH,
-                    cameras = cameraCircles
-                )
-                val animated = previewAnimated
-                if (animated != null) {
-                    val animatedDrawable = currentFile?.let { decodeAnimatedDrawable(it) }
-                    if (animatedDrawable != null) {
-                        outerAnimated = animatedDrawable
-                        imageView.setAnimatedDrawable(animatedDrawable)
-                    } else {
-                        val bitmap = previewBitmap
-                        if (bitmap != null) {
-                            imageView.setImage(bitmap)
-                        } else {
-                            projecting = false
-                            statusText = "外屏显示失败：无法读取动图"
-                            return
-                        }
-                    }
-                } else {
-                    imageView.setImage(previewBitmap)
-                }
-                imageView
-            }
+            val stage = OuterStageView(
+                context = this,
+                scene = scene,
+                interactive = false,
+                showCameraMask = false,
+                outerWidth = outerW,
+                outerHeight = outerH,
+                cameras = cameraCircles,
+                historyDir = historyDir
+            )
+            outerStage = stage
             p.setContentView(
-                view,
+                stage,
                 ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             )
             p.setOnDismissListener {
@@ -1039,31 +1393,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         displayManager.unregisterDisplayListener(displayListener)
+        flushSceneSave()
+        thumbGeneration++
+        scene.removeListener(sceneSaveListener)
         projecting = false
         presentation?.dismiss()
         presentation = null
         releaseOuterMedia()
-        previewVideoView?.release()
-        previewVideoView = null
-        previewAnimated?.let {
-            it.stop()
-            it.callback = null
-        }
+        previewStage = null
         if (stateApplied && !isChangingConfigurations) {
             stateApplied = false
             val r = DeviceState.reset()
             Log.i(TAG, "onDestroy reset state=$r")
         }
+        if (!isChangingConfigurations) markProjectionInactive()
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "OuterTest"
         private const val OUTER_DISPLAY_ID = 1
+        private const val PROJECTION_PREFS = "projection"
+        private const val KEY_PROJECTION_ACTIVE = "active"
         private const val KEY_HISTORY = "history"
         private const val KEY_LAST = "last"
+        private const val KEY_TEXT_ONLY = "text_only"
+        private const val KEY_SCENE = "scene"
+        private const val KEY_CURRENT_PROJECT = "current_project"
         private const val MAX_HISTORY = 30
-        private const val PREVIEW_HINT = "拖动或双指缩放调整构图，可点“避开镜头”；满意后点“投放到外屏”"
+        private const val PREVIEW_HINT = "点击素材选择焦点 · 双指缩放/旋转 · 双击文字编辑 · 右上角 × 删除"
     }
 }
 
@@ -1093,20 +1451,26 @@ private sealed interface LoadedMedia {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HistoryThumbnail(
-    file: File,
+private fun ProjectThumbnail(
+    project: ProjectInfo,
     selected: Boolean,
+    deleting: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onConfirmDelete: () -> Unit
 ) {
-    var thumb by remember(file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(file.absolutePath) {
-        thumb = withContext(Dispatchers.IO) { decodeThumbnail(file)?.asImageBitmap() }
+    var thumb by remember(project.thumbnailFile.absolutePath, project.thumbnailStamp) {
+        mutableStateOf<ImageBitmap?>(null)
     }
-    val shape = RoundedCornerShape(16.dp)
+    LaunchedEffect(project.thumbnailFile.absolutePath, project.thumbnailStamp) {
+        thumb = withContext(Dispatchers.IO) {
+            decodeThumbnail(project.thumbnailFile)?.asImageBitmap()
+        }
+    }
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = Modifier
-            .size(88.dp)
+            .size(width = 78.dp, height = 90.dp)
             .clip(shape)
             .background(MiuixTheme.colorScheme.surfaceContainer)
             .then(
@@ -1123,7 +1487,7 @@ private fun HistoryThumbnail(
         if (bitmap != null) {
             Image(
                 bitmap = bitmap,
-                contentDescription = "历史素材",
+                contentDescription = "项目",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -1133,6 +1497,30 @@ private fun HistoryThumbnail(
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onBackgroundVariant
             )
+        }
+        if (deleting) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clickable(onClick = onConfirmDelete),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_tool_delete),
+                        contentDescription = "删除项目",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "删除",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = Color.White
+                    )
+                }
+            }
         }
     }
 }
@@ -1443,7 +1831,7 @@ private fun AboutScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "基于Xiaomi MIX Flip 2打造的外屏投放工具",
+                "为 Xiaomi MIX Flip 2 打造的外屏图片、视频与文字投放工具",
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onBackgroundVariant,
                 textAlign = TextAlign.Center
@@ -1721,4 +2109,616 @@ private fun formatLicenseText(raw: String): String {
         }
         .filter { it.isNotEmpty() }
         .joinToString("\n\n")
+}
+
+private val TEXT_COLORS = listOf(
+    android.graphics.Color.WHITE,
+    android.graphics.Color.BLACK,
+    0xFF9E9E9E.toInt(),
+    0xFFE53935.toInt(),
+    0xFFFB8C00.toInt(),
+    0xFFFFD600.toInt(),
+    0xFF43A047.toInt(),
+    0xFF00ACC1.toInt(),
+    0xFF1E88E5.toInt(),
+    0xFF8E24AA.toInt(),
+    0xFFD81B60.toInt()
+)
+
+private val BACKGROUND_COLORS = listOf(
+    0xFF000000.toInt(),
+    0xFFFFFFFF.toInt(),
+    0xFF102040.toInt(),
+    0xFF4A148C.toInt(),
+    0xFF1B5E20.toInt(),
+    0xFFB71C1C.toInt(),
+    0xFFE53935.toInt(),
+    0xFFFB8C00.toInt(),
+    0xFFFFD600.toInt(),
+    0xFF43A047.toInt(),
+    0xFF00ACC1.toInt(),
+    0xFF1E88E5.toInt(),
+    0xFF8E24AA.toInt(),
+    0xFFD81B60.toInt()
+)
+
+@Composable
+private fun TextEditorOverlay(
+    item: TextItem,
+    onUpdate: (TextItem) -> Unit,
+    onDone: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    var pickerStartColor by remember { mutableStateOf(item.color) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(onClick = onDone)
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .clickable(onClick = {})
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "编辑文字",
+                        style = MiuixTheme.textStyles.title4,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextAction("取消", onCancel)
+                    Spacer(Modifier.width(8.dp))
+                    TextAction("完成", onDone, color = MiuixTheme.colorScheme.primary)
+                }
+                Text(
+                    "内容实时显示在预览中；在预览里双指缩放/旋转文字；右上角 × 可删除",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                BasicTextField(
+                    value = item.text,
+                    onValueChange = { onUpdate(item.copy(text = it)) },
+                    textStyle = TextStyle(
+                        color = MiuixTheme.colorScheme.onSurfaceContainer,
+                        fontSize = 16.sp
+                    ),
+                    cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 68.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MiuixTheme.colorScheme.background)
+                        .padding(12.dp),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth()) {
+                            if (item.text.isEmpty()) {
+                                Text(
+                                    "输入文字…",
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant
+                                )
+                            }
+                            inner()
+                        }
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+                EditorOptionRow("字体") {
+                    TextFont.entries.forEach { font ->
+                        EditorChip(font.label, item.font == font) {
+                            onUpdate(item.copy(font = font))
+                        }
+                    }
+                }
+                EditorOptionRow("样式") {
+                    EditorChip("粗体", item.bold) { onUpdate(item.copy(bold = !item.bold)) }
+                    EditorChip("斜体", item.italic) { onUpdate(item.copy(italic = !item.italic)) }
+                    EditorChip("阴影", item.shadow) { onUpdate(item.copy(shadow = !item.shadow)) }
+                    EditorChip("描边", item.outline) { onUpdate(item.copy(outline = !item.outline)) }
+                    EditorChip("底色", item.background) { onUpdate(item.copy(background = !item.background)) }
+                }
+                EditorOptionRow("对齐") {
+                    TextAlignH.entries.forEach { align ->
+                        EditorChip(align.label, item.align == align) {
+                            onUpdate(item.copy(align = align))
+                        }
+                    }
+                }
+                EditorOptionRow("颜色") {
+                    CustomColorSwatch(
+                        selected = item.color !in TEXT_COLORS,
+                        onClick = {
+                            pickerStartColor = item.color
+                            showPicker = true
+                        }
+                    )
+                    TEXT_COLORS.forEach { color ->
+                        val selected = item.color == color
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(color))
+                                .border(
+                                    width = if (selected) 3.dp else 1.dp,
+                                    color = if (selected) MiuixTheme.colorScheme.primary
+                                    else Color.White.copy(alpha = 0.35f),
+                                    shape = CircleShape
+                                )
+                                .clickable { onUpdate(item.copy(color = color)) }
+                        )
+                    }
+                }
+                if (item.text.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x33E53935))
+                            .clickable(onClick = onDelete)
+                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            "删除文字",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = Color(0xFFFF6B6B)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        if (showPicker) {
+            ColorPickerOverlay(
+                initialColor = item.color,
+                onPick = { onUpdate(item.copy(color = it)) },
+                onDone = { showPicker = false },
+                onCancel = {
+                    onUpdate(item.copy(color = pickerStartColor))
+                    showPicker = false
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BackgroundColorOverlay(
+    backgroundColor: Int,
+    onPick: (Int) -> Unit,
+    onDone: () -> Unit,
+    onCancel: () -> Unit
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    var pickerStartColor by remember { mutableStateOf(backgroundColor) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(onClick = onDone)
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .heightIn(max = 440.dp)
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .clickable(onClick = {})
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "背景颜色",
+                        style = MiuixTheme.textStyles.title4,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextAction("取消", onCancel)
+                    Spacer(Modifier.width(8.dp))
+                    TextAction("完成", onDone, color = MiuixTheme.colorScheme.primary)
+                }
+                Text(
+                    "背景颜色实时显示在预览和外屏中",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant
+                )
+                EditorOptionRow("底色") {
+                    CustomColorSwatch(
+                        selected = backgroundColor !in BACKGROUND_COLORS,
+                        onClick = {
+                            pickerStartColor = backgroundColor
+                            showPicker = true
+                        }
+                    )
+                    BACKGROUND_COLORS.forEach { color ->
+                        val selected = backgroundColor == color
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(color))
+                                .border(
+                                    width = if (selected) 3.dp else 1.dp,
+                                    color = if (selected) MiuixTheme.colorScheme.primary
+                                    else Color.White.copy(alpha = 0.35f),
+                                    shape = CircleShape
+                                )
+                                .clickable { onPick(color) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        if (showPicker) {
+            ColorPickerOverlay(
+                initialColor = backgroundColor,
+                onPick = onPick,
+                onDone = { showPicker = false },
+                onCancel = {
+                    onPick(pickerStartColor)
+                    showPicker = false
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CustomColorSwatch(
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(2.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        Color(0xFFFF5252),
+                        Color(0xFFFFD740),
+                        Color(0xFF69F0AE),
+                        Color(0xFF40C4FF),
+                        Color(0xFF7C4DFF),
+                        Color(0xFFFF4081)
+                    )
+                )
+            )
+            .border(
+                width = if (selected) 3.dp else 1.dp,
+                color = if (selected) MiuixTheme.colorScheme.primary
+                else Color.White.copy(alpha = 0.35f),
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.42f))
+        )
+        Icon(
+            painter = painterResource(R.drawable.ic_tool_brush),
+            contentDescription = "自定义颜色",
+            tint = Color.White,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun ColorPickerOverlay(
+    initialColor: Int,
+    onPick: (Int) -> Unit,
+    onDone: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val initialHsv = remember {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initialColor, it) }
+    }
+    var hue by remember { mutableStateOf(initialHsv[0]) }
+    var saturation by remember { mutableStateOf(initialHsv[1]) }
+    var value by remember { mutableStateOf(initialHsv[2]) }
+    var currentColor by remember { mutableStateOf(initialColor) }
+    var hexText by remember { mutableStateOf(colorToHex(initialColor)) }
+    var hexError by remember { mutableStateOf(false) }
+
+    fun applyHsv(h: Float = hue, s: Float = saturation, v: Float = value) {
+        hue = h
+        saturation = s
+        value = v
+        currentColor = android.graphics.Color.HSVToColor(floatArrayOf(h, s, v))
+        hexText = colorToHex(currentColor)
+        hexError = false
+        onPick(currentColor)
+    }
+
+    val hueGradient = listOf(
+        Color(0xFFFF0000),
+        Color(0xFFFFFF00),
+        Color(0xFF00FF00),
+        Color(0xFF00FFFF),
+        Color(0xFF0000FF),
+        Color(0xFFFF00FF),
+        Color(0xFFFF0000)
+    )
+    val satGradient = listOf(
+        Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 0f, value))),
+        Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, value)))
+    )
+    val valGradient = listOf(
+        Color.Black,
+        Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, 1f)))
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(onClick = onDone)
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .background(MiuixTheme.colorScheme.surfaceContainer)
+                .clickable(onClick = {})
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "自定义颜色",
+                        style = MiuixTheme.textStyles.title4,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextAction("取消", onCancel)
+                    Spacer(Modifier.width(8.dp))
+                    TextAction("完成", onDone, color = MiuixTheme.colorScheme.primary)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(currentColor))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "当前颜色 ${colorToHex(currentColor)}",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceContainer
+                    )
+                }
+                Text(
+                    "色相",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                )
+                ColorGradientSlider(
+                    value = hue / 360f,
+                    gradient = hueGradient,
+                    onValueChange = { applyHsv(h = (it * 360f).coerceIn(0f, 359.9f)) }
+                )
+                Text(
+                    "饱和度",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
+                )
+                ColorGradientSlider(
+                    value = saturation,
+                    gradient = satGradient,
+                    onValueChange = { applyHsv(s = it) }
+                )
+                Text(
+                    "明度",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
+                )
+                ColorGradientSlider(
+                    value = value,
+                    gradient = valGradient,
+                    onValueChange = { applyHsv(v = it) }
+                )
+                Text(
+                    "颜色值（#RRGGBB）",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    BasicTextField(
+                        value = hexText,
+                        onValueChange = { input ->
+                            hexText = input.take(7)
+                            val parsed = parseHexColor(hexText)
+                            if (parsed != null) {
+                                currentColor = parsed
+                                val hsv = FloatArray(3)
+                                android.graphics.Color.colorToHSV(parsed, hsv)
+                                hue = hsv[0]
+                                saturation = hsv[1]
+                                value = hsv[2]
+                                hexError = false
+                                onPick(parsed)
+                            } else {
+                                hexError = true
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MiuixTheme.colorScheme.onSurfaceContainer,
+                            fontSize = 16.sp
+                        ),
+                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .width(160.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MiuixTheme.colorScheme.background)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        decorationBox = { inner ->
+                            Box {
+                                if (hexText.isEmpty()) {
+                                    Text(
+                                        "#RRGGBB",
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onBackgroundVariant
+                                    )
+                                }
+                                inner()
+                            }
+                        }
+                    )
+                    if (hexError) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "格式无效",
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = Color(0xFFFF6B6B)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorGradientSlider(
+    value: Float,
+    gradient: List<Color>,
+    onValueChange: (Float) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(Brush.horizontalGradient(gradient))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun update(x: Float) {
+                        onValueChange((x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    }
+                    update(down.position.x)
+                    down.consume()
+                    drag(down.id) { change ->
+                        update(change.position.x)
+                        change.consume()
+                    }
+                }
+            }
+    )
+}
+
+private fun colorToHex(color: Int): String =
+    String.format("#%06X", 0xFFFFFF and color)
+
+private fun parseHexColor(text: String): Int? {
+    val raw = text.trim().removePrefix("#")
+    if (raw.length != 6) return null
+    if (raw.any { it.digitToIntOrNull(16) == null }) return null
+    return (0xFF000000L or raw.toLong(16)).toInt()
+}
+
+@Composable
+private fun TextAction(label: String, onClick: () -> Unit, color: Color = Color.Unspecified) {
+    val resolved = if (color == Color.Unspecified) MiuixTheme.colorScheme.onSurfaceContainer else color
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(label, style = MiuixTheme.textStyles.body2, color = resolved)
+    }
+}
+
+@Composable
+private fun EditorOptionRow(label: String, content: @Composable () -> Unit) {
+    Spacer(Modifier.height(8.dp))
+    Text(
+        label,
+        style = MiuixTheme.textStyles.footnote1,
+        color = MiuixTheme.colorScheme.onBackgroundVariant
+    )
+    Spacer(Modifier.height(4.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun EditorChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.background
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            label,
+            style = MiuixTheme.textStyles.footnote1,
+            color = if (selected) MiuixTheme.colorScheme.onPrimary
+            else MiuixTheme.colorScheme.onSurfaceContainer
+        )
+    }
 }

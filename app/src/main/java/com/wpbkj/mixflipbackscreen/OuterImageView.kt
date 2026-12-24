@@ -15,14 +15,18 @@ import android.graphics.RectF
 import android.graphics.drawable.AnimatedImageDrawable
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.sin
 
 /** 预览与外屏共用的图片变换状态（单位：外屏像素）。 */
 class OuterTransform {
     var userScale = 1f
     var tx = 0f
     var ty = 0f
+    var rotation = 0f
     private val listeners = mutableListOf<() -> Unit>()
 
     fun addListener(listener: () -> Unit) {
@@ -36,6 +40,32 @@ class OuterTransform {
     fun notifyChanged() {
         listeners.toList().forEach { it() }
     }
+}
+
+internal fun normalizeRotation(value: Float): Float {
+    val r = value % 360f
+    return if (r < 0f) r + 360f else r
+}
+
+/** 素材旋转后的轴对齐尺寸（外屏像素）。 */
+internal fun effectiveSizeForRotation(width: Float, height: Float, rotation: Float): Pair<Float, Float> {
+    val radians = Math.toRadians(rotation.toDouble())
+    val c = abs(cos(radians)).toFloat()
+    val s = abs(sin(radians)).toFloat()
+    return (width * c + height * s) to (width * s + height * c)
+}
+
+internal fun fitScaleForRotation(
+    outerWidth: Float,
+    outerHeight: Float,
+    mediaWidth: Float,
+    mediaHeight: Float,
+    rotation: Float,
+): Float {
+    val (effectiveWidth, effectiveHeight) =
+        effectiveSizeForRotation(mediaWidth, mediaHeight, rotation)
+    if (effectiveWidth <= 0f || effectiveHeight <= 0f) return 1f
+    return min(outerWidth / effectiveWidth, outerHeight / effectiveHeight)
 }
 
 /** 实机照片校准出的摄像头圆形遮挡（外屏逻辑像素，投放态坐标系）。 */
@@ -58,7 +88,6 @@ class OuterImageView(
     private var animated: AnimatedImageDrawable? = null
     private var mediaWidth = 0
     private var mediaHeight = 0
-    private var fitScale = 1f
     private val matrix = Matrix()
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     // 摄像头区域只是示意：半透明，避免挡住实际能显示内容的周边区域。
@@ -101,7 +130,6 @@ class OuterImageView(
         if (image != null) {
             mediaWidth = image.width
             mediaHeight = image.height
-            fitScale = min(outerWidth / image.width, outerHeight / image.height)
         } else {
             mediaWidth = 0
             mediaHeight = 0
@@ -118,9 +146,6 @@ class OuterImageView(
         if (drawable != null) {
             mediaWidth = drawable.intrinsicWidth
             mediaHeight = drawable.intrinsicHeight
-            if (mediaWidth > 0 && mediaHeight > 0) {
-                fitScale = min(outerWidth / mediaWidth, outerHeight / mediaHeight)
-            }
             drawable.callback = this
             drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
             drawable.start()
@@ -165,9 +190,11 @@ class OuterImageView(
 
     private fun clampTranslation() {
         if (!hasMedia()) return
-        val total = fitScale * transform.userScale
-        val halfW = mediaWidth * total / 2f
-        val halfH = mediaHeight * total / 2f
+        val total = transform.userScale
+        val (effectiveWidth, effectiveHeight) =
+            effectiveSizeForRotation(mediaWidth.toFloat(), mediaHeight.toFloat(), transform.rotation)
+        val halfW = effectiveWidth * total / 2f
+        val halfH = effectiveHeight * total / 2f
         val cx = outerWidth / 2f + transform.tx
         val cy = outerHeight / 2f + transform.ty
         val minCx = outerWidth * 0.15f - halfW
@@ -268,10 +295,14 @@ class OuterImageView(
         canvas.clipPath(screenPath)
         val bmp = bitmap
         val anim = animated
+        val fitScale = fitScaleForRotation(
+            outerWidth, outerHeight, mediaWidth.toFloat(), mediaHeight.toFloat(), transform.rotation
+        )
         if (bmp != null) {
             val total = fitScale * transform.userScale
             matrix.reset()
             matrix.postTranslate(-bmp.width / 2f, -bmp.height / 2f)
+            matrix.postRotate(transform.rotation)
             matrix.postScale(total, total)
             matrix.postTranslate(outerWidth / 2f + transform.tx, outerHeight / 2f + transform.ty)
             matrix.postScale(scale, scale)
@@ -280,6 +311,7 @@ class OuterImageView(
         } else if (anim != null) {
             val total = fitScale * transform.userScale
             matrix.reset()
+            matrix.postRotate(transform.rotation)
             matrix.postScale(total, total)
             matrix.postTranslate(outerWidth / 2f + transform.tx, outerHeight / 2f + transform.ty)
             matrix.postScale(scale, scale)

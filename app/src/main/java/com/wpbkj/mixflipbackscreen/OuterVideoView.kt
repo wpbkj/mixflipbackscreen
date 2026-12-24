@@ -47,7 +47,6 @@ class OuterVideoView(
     private var surface: Surface? = null
     private var videoWidth = 16
     private var videoHeight = 9
-    private var fitScale = 1f
     private var listenerRegistered = false
     private var lastX = 0f
     private var lastY = 0f
@@ -99,7 +98,6 @@ class OuterVideoView(
         if (w > 0 && h > 0) {
             videoWidth = w
             videoHeight = h
-            fitScale = min(outerWidth / w, outerHeight / h)
         }
         updateMatrix()
         startPlayerIfReady()
@@ -158,7 +156,6 @@ class OuterVideoView(
                 if (width > 0 && height > 0) {
                     videoWidth = width
                     videoHeight = height
-                    fitScale = min(outerWidth / width, outerHeight / height)
                     updateMatrix()
                 }
             }
@@ -243,6 +240,9 @@ class OuterVideoView(
         val scale = viewScale()
         val ox = offsetX()
         val oy = offsetY()
+        val fitScale = fitScaleForRotation(
+            outerWidth, outerHeight, videoWidth.toFloat(), videoHeight.toFloat(), transform.rotation
+        )
         val total = fitScale * transform.userScale
         val drawW = videoWidth * total * scale
         val drawH = videoHeight * total * scale
@@ -250,15 +250,19 @@ class OuterVideoView(
         val centerY = oy + (outerHeight / 2f + transform.ty) * scale
         matrix.reset()
         matrix.postTranslate(-width / 2f, -height / 2f)
+        matrix.postRotate(transform.rotation)
         matrix.postScale(drawW / width, drawH / height)
         matrix.postTranslate(centerX, centerY)
         textureView.setTransform(matrix)
     }
 
     private fun clampTranslation() {
-        val total = fitScale * transform.userScale
-        val halfW = videoWidth * total / 2f
-        val halfH = videoHeight * total / 2f
+        val total = transform.userScale
+        val (effectiveWidth, effectiveHeight) = effectiveSizeForRotation(
+            videoWidth.toFloat(), videoHeight.toFloat(), transform.rotation
+        )
+        val halfW = effectiveWidth * total / 2f
+        val halfH = effectiveHeight * total / 2f
         val cx = outerWidth / 2f + transform.tx
         val cy = outerHeight / 2f + transform.ty
         val minCx = outerWidth * 0.15f - halfW
@@ -354,7 +358,7 @@ class OuterVideoView(
 }
 
 /** 预览中的摄像头示意圆，仅作为 View 覆盖层。 */
-private class CameraMaskOverlay(
+internal class CameraMaskOverlay(
     context: Context,
     private val showMask: Boolean,
     private val outerWidth: Float,
