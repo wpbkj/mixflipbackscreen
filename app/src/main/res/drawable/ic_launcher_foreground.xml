@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 外屏机身：白色圆角屏幕，比例接近 1208:1392 -->
+    <path
+        android:fillColor="#26FFFFFF"
+        android:pathData="M44,28h20a13,13 0 0 1 13,13v26a13,13 0 0 1 -13,13h-20a13,13 0 0 1 -13,-13v-26a13,13 0 0 1 13,-13z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M42,30h24a9,9 0 0 1 9,9v30a9,9 0 0 1 -9,9h-24a9,9 0 0 1 -9,-9v-30a9,9 0 0 1 9,-9z" />
+    <!-- 左上角两枚摄像头圆，位置按实机外屏比例缩放 -->
+    <path
+        android:fillColor="#FF0A66E8"
+        android:pathData="M39.8,31a5.7,5.7 0 1 0 0,11.4a5.7,5.7 0 0 0 0,-11.4z" />
+    <path
+        android:fillColor="#FF0A66E8"
+        android:pathData="M39.8,43.7a5.7,5.7 0 1 0 0,11.4a5.7,5.7 0 0 0 0,-11.4z" />
+    <path
+        android:fillColor="#FFB8DCFF"
+        android:pathData="M42,33.2a1.1,1.1 0 1 0 0,2.2a1.1,1.1 0 0 0 0,-2.2z" />
+    <path
+        android:fillColor="#FFB8DCFF"
+        android:pathData="M42,45.9a1.1,1.1 0 1 0 0,2.2a1.1,1.1 0 0 0 0,-2.2z" />
+</vector>
