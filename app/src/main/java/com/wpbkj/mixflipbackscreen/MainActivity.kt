@@ -374,7 +374,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .imePadding()
+                        .background(MiuixTheme.colorScheme.background)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -2156,6 +2156,7 @@ private fun TextEditorOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.45f))
+            .imePadding()
             .clickable(onClick = onDone)
     ) {
         Column(
@@ -2234,13 +2235,6 @@ private fun TextEditorOverlay(
                     EditorChip("描边", item.outline) { onUpdate(item.copy(outline = !item.outline)) }
                     EditorChip("底色", item.background) { onUpdate(item.copy(background = !item.background)) }
                 }
-                EditorOptionRow("对齐") {
-                    TextAlignH.entries.forEach { align ->
-                        EditorChip(align.label, item.align == align) {
-                            onUpdate(item.copy(align = align))
-                        }
-                    }
-                }
                 EditorOptionRow("颜色") {
                     CustomColorSwatch(
                         selected = item.color !in TEXT_COLORS,
@@ -2312,6 +2306,7 @@ private fun BackgroundColorOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.45f))
+            .imePadding()
             .clickable(onClick = onDone)
     ) {
         Column(

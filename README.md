@@ -12,7 +12,7 @@
 
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-12%2B-3DDC84.svg)](https://developer.android.com)
-[![Version](https://img.shields.io/badge/version-1.2-2F81F7.svg)](https://github.com/wpbkj/mixflipbackscreen/releases)
+[![Version](https://img.shields.io/badge/version-1.3-2F81F7.svg)](https://github.com/wpbkj/mixflipbackscreen/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF.svg?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-2024.09-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![Miuix](https://img.shields.io/badge/UI-Miuix%200.2.9-2F81F7.svg)](https://github.com/compose-miuix-ui/miuix)
@@ -30,7 +30,7 @@
 - **组件随意添加**：在一个项目里自由加入图片、GIF、动态 WebP、视频和文字组件，也可以只放文字。
 - **所见即所得的预览**：内屏按外屏 1208×1392 的比例实时预览画面，投放后继续编辑会实时同步到外屏。
 - **直接操作组件**：单击组件即可选中并拖动；双指缩放与旋转；文字组件双击即可编辑，右上角 × 删除组件。
-- **文字样式**：字体、粗体、斜体、阴影、描边、底色、对齐方式，以及预设颜色和自定义取色（色相 / 饱和度 / 明度滑条、#RRGGBB 输入）。
+- **文字样式**：字体、粗体、斜体、阴影、描边、底色，以及预设颜色和自定义取色（色相 / 饱和度 / 明度滑条、#RRGGBB 输入）；文字始终在编辑框内居中显示。
 - **画面与背景**：整个项目可设置预设或自定义背景色；支持“避让镜头”一键把画面移出摄像头遮挡区域；支持画面旋转和跟随系统方向旋转。
 - **项目式历史**：历史里保存的是完整项目，而不是零散素材。一个项目会生成一张合成缩略图，可新建项目、点击切换项目，长按项目出现删除确认后再删除。
 - **外屏实时投放**：图片、动图、视频在内屏和外屏同步显示，动图与视频循环播放；再次编辑、拖动或改变背景会立即反映到外屏。
@@ -73,7 +73,7 @@
 <td align="center" width="33%">
 <img src="docs/images/screenshot-text-editor.png" width="270" alt="文字编辑"><br>
 <b>文字编辑</b><br>
-字体、颜色、对齐与样式
+字体、颜色与样式
 </td>
 <td align="center" width="33%">
 <img src="docs/images/screenshot-background.png" width="270" alt="背景颜色"><br>
@@ -223,6 +223,11 @@ THIRD_PARTY_NOTICES.md     # 第三方组件与许可证说明
 - 项目地址：<https://github.com/wpbkj/mixflipbackscreen>
 
 ## 📝 更新记录
+
+### v1.3
+
+- 移除文字编辑中的“对齐”选项，文字始终在编辑框内居中显示。
+- 修复输入文字或颜色代码时，键盘弹出/收起导致页面重绘出现白边的问题：统一窗口背景并避免输入法引起的二次窗口缩放；同时将 `imePadding()` 限定到编辑浮层，优化键盘弹出动画、减少掉帧。
 
 ### v1.2
 

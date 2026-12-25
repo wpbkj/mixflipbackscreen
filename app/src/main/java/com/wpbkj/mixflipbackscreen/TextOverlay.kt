@@ -330,16 +330,11 @@ class OuterTextView(
             canvas.drawRoundRect(backgroundRect, item.fontSize * 0.3f, item.fontSize * 0.3f, backgroundPaint)
         }
 
-        val blockLeft = -layout.width / 2f
         val top = -layout.height / 2f
         for (index in layout.lines.indices) {
             val line = layout.lines[index]
             val lineWidth = layout.widths[index]
-            val x = when (item.align) {
-                TextAlignH.LEFT -> blockLeft
-                TextAlignH.CENTER -> -lineWidth / 2f
-                TextAlignH.RIGHT -> layout.width / 2f - lineWidth
-            }
+            val x = -lineWidth / 2f
             val baseline = top + index * layout.lineHeight - layout.ascent
             if (item.outline) {
                 canvas.drawText(line, x, baseline, strokePaint)
