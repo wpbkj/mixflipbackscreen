@@ -6,13 +6,13 @@
 
 <p><strong>基于 Xiaomi MIX Flip 2 打造的外屏投放工具</strong></p>
 
-<p>在内屏像做项目一样，把图片、动图、视频、文字和背景色拼成想要的外屏画面，一键投放到 4.01 英寸外屏。</p>
+<p>在内屏像做项目一样，把图片、动图、视频、文字和背景色拼成想要的外屏画面，一键投放到 4.01 英寸外屏；也支持从其他应用通过系统分享直接投屏。</p>
 
 </div>
 
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-12%2B-3DDC84.svg)](https://developer.android.com)
-[![Version](https://img.shields.io/badge/version-1.3-2F81F7.svg)](https://github.com/wpbkj/mixflipbackscreen/releases)
+[![Version](https://img.shields.io/badge/version-1.4-2F81F7.svg)](https://github.com/wpbkj/mixflipbackscreen/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF.svg?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-2024.09-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![Miuix](https://img.shields.io/badge/UI-Miuix%200.2.9-2F81F7.svg)](https://github.com/compose-miuix-ui/miuix)
@@ -37,6 +37,7 @@
 - **系统方向适配**：不锁屏方向时，预览会随屏幕方向旋转，摄像头区域也会跟着一起旋转，而不是固定在左上角。
 - **关于与开源许可**：Miuix 风格关于页面，包含作者、GitHub 链接、开源组件说明以及应用与第三方许可证全文。
 - **检查更新**：启动时及关于页可检查 GitHub Releases 最新版本并提示更新。
+- **系统分享直达**：在相册或其他应用中分享图片、视频或文字到「MIXFLIP 外屏投放」，应用会自动打开并将分享内容作为一个新项目显示在预览中，随后自动点亮外屏开始投放。
 
 ## 🧭 使用流程
 
@@ -46,6 +47,8 @@
 2. 单击选中组件后拖动，双指围绕手指焦点缩放和旋转；双击文字组件编辑内容和样式；点击右上角 × 删除组件。
 3. 点击 **背景色** 设置项目背景，点击 **避让镜头** 整体适配摄像头安全区，点击 **旋转 90°** 或旋转手机调整画面方向。
 4. 点击 **投放到外屏**，外屏立刻显示当前项目；点击 **取消投放** 结束投放并恢复内屏状态。
+
+也可以在其他应用中选择 **分享 → MIXFLIP 外屏投放**：图片、视频和文字会自动加入新项目并显示在预览中，随后自动开启外屏投放。
 
 新添加的组件位于最上层，多个组件按添加先后顺序区分上下层。
 
@@ -223,6 +226,12 @@ THIRD_PARTY_NOTICES.md     # 第三方组件与许可证说明
 - 项目地址：<https://github.com/wpbkj/mixflipbackscreen>
 
 ## 📝 更新记录
+
+### v1.4
+
+- 新增系统分享接收能力：支持从其他应用分享图片、视频、文字（含图片加文字）到本应用。
+- 接收分享后自动新建项目，将分享内容加入预览；应用未打开时会直接启动，并自动点亮外屏开始投放。
+- 已在已有投放、应用停留在关于页以及外屏状态异常等场景下验证分享后的预览与外屏同步。
 
 ### v1.3
 

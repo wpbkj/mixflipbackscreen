@@ -170,10 +170,13 @@ class MainActivity : ComponentActivity() {
     private var reconcilePending = false
     private var screenQuarterDeg by mutableStateOf(0)
     private var autoRotateTracking = false
+    private var screen by mutableStateOf(AppScreen.MAIN)
     private var updateInfo by mutableStateOf<UpdateInfo?>(null)
     private var checkingUpdate = false
     private val updatePrefs by lazy { getSharedPreferences("app_updates", MODE_PRIVATE) }
     private val projectionPrefs by lazy { getSharedPreferences(PROJECTION_PREFS, MODE_PRIVATE) }
+    private var pendingShare: SharedPayload? = null
+    private val shareRetryRunnable = Runnable { maybeProcessPendingShare() }
 
     private val imagePicker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -209,9 +212,16 @@ class MainActivity : ComponentActivity() {
         scene.addListener(sceneSaveListener)
         setContentView()
         autoCheckForUpdates()
+        if (savedInstanceState == null) handleShareIntent(intent)
         displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         Log.i(TAG, "displays=" + displayManager.displays.joinToString { "id=${it.displayId} state=${it.state}" })
         Log.i(TAG, "outer geometry ${outerW}x${outerH} cameras=$cameraCircles")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
     }
 
     override fun onResume() {
@@ -355,7 +365,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             val darkTheme = isSystemInDarkTheme()
             MiuixTheme(colors = if (darkTheme) darkColorScheme() else lightColorScheme()) {
-                var screen by remember { mutableStateOf(AppScreen.MAIN) }
                 BackHandler(
                     enabled = textEditing || bgEditing || pendingDeleteProjectId != null ||
                         screen != AppScreen.MAIN
@@ -1116,6 +1125,187 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleShareIntent(intent: Intent?) {
+        val shareIntent = intent ?: return
+        val action = shareIntent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val payload = extractSharedPayload(shareIntent)
+        if (payload == null) {
+            Toast.makeText(this, "没有可接收的分享内容", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Log.i(TAG, "share received action=$action text=${payload.text?.length ?: 0} uris=${payload.uris.size}")
+        // Consume the share extras so activity recreation does not import the same share twice.
+        runCatching {
+            shareIntent.action = Intent.ACTION_MAIN
+            shareIntent.removeExtra(Intent.EXTRA_TEXT)
+            shareIntent.removeExtra(Intent.EXTRA_SUBJECT)
+            shareIntent.removeExtra(Intent.EXTRA_STREAM)
+            shareIntent.clipData = null
+        }
+        pendingShare = payload
+        screen = AppScreen.MAIN
+        maybeProcessPendingShare()
+    }
+
+    private fun extractSharedPayload(intent: Intent?): SharedPayload? {
+        if (intent == null) return null
+        val action = intent.action
+        val rawUris = LinkedHashSet<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { rawUris.add(it) }
+        } else if (action == Intent.ACTION_SEND_MULTIPLE) {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach { rawUris.add(it) }
+        } else {
+            return null
+        }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { rawUris.add(it) }
+            }
+        }
+        val type = intent.type.orEmpty().lowercase()
+        val uris = rawUris.filter { uri ->
+            val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+            val effective = mime.ifEmpty { type }
+            effective.startsWith("image/") || effective.startsWith("video/")
+        }
+        val extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val fallbackSubject = if (action == Intent.ACTION_SEND && type.startsWith("text/")) {
+            intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        } else {
+            ""
+        }
+        val text = extraText.ifEmpty { fallbackSubject }.takeIf { it.isNotEmpty() }
+        if (uris.isEmpty() && text == null) return null
+        return SharedPayload(uris, text)
+    }
+
+    private fun maybeProcessPendingShare() {
+        val payload = pendingShare ?: return
+        sceneSaveHandler.removeCallbacks(shareRetryRunnable)
+        if (busy) {
+            sceneSaveHandler.postDelayed(shareRetryRunnable, 120L)
+            return
+        }
+        if (textEditing) cancelTextEditing()
+        if (bgEditing) cancelBackgroundEditing()
+        if (busy || pendingShare == null) {
+            if (pendingShare != null) sceneSaveHandler.postDelayed(shareRetryRunnable, 120L)
+            return
+        }
+        pendingShare = null
+        startSharedProject(payload)
+    }
+
+    private fun startSharedProject(payload: SharedPayload) {
+        screen = AppScreen.MAIN
+        pendingDeleteProjectId = null
+        flushSceneSave()
+        currentProjectId = null
+        scenePrefs.edit().remove(KEY_CURRENT_PROJECT).apply()
+        scene.clear()
+        scenePrefs.edit().putString(KEY_SCENE, scene.toStorageJson()).apply()
+        projects = projectStore.listProjects()
+
+        val sharedText = payload.text
+        if (payload.uris.isEmpty()) {
+            if (sharedText != null) scene.addText(sharedTextItem(sharedText))
+            scene.setSelected(null)
+            persistScene()
+            if (!scene.hasContent) {
+                statusText = "分享内容为空"
+                return
+            }
+            statusText = "已接收分享内容，正在投放到外屏…"
+            autoStartProjectionAfterShare()
+            return
+        }
+
+        busy = true
+        statusText = "正在读取分享内容…"
+        val uris = payload.uris
+        thread(name = "shared-import") {
+            val items = mutableListOf<MediaItem>()
+            for (uri in uris) {
+                val file = saveMediaToHistory(uri) ?: continue
+                val dims = readMediaSize(file)
+                if (dims.first <= 0 || dims.second <= 0) continue
+                val (bw, bh) = fitBaseSize(dims.first, dims.second)
+                items.add(
+                    MediaItem(
+                        fileName = file.name,
+                        isVideo = isVideoFile(file),
+                        baseWidth = bw,
+                        baseHeight = bh,
+                        x = outerW / 2f,
+                        y = outerH / 2f
+                    )
+                )
+                Log.i(TAG, "shared media ${file.name} ${dims.first}x${dims.second}")
+            }
+            runOnUiThread {
+                busy = false
+                items.forEach { scene.addMedia(it) }
+                if (sharedText != null) scene.addText(sharedTextItem(sharedText))
+                scene.setSelected(null)
+                if (!scene.hasContent) {
+                    statusText = "分享内容无法读取"
+                    maybeProcessPendingShare()
+                    return@runOnUiThread
+                }
+                persistScene()
+                statusText = "已接收分享内容，正在投放到外屏…"
+                if (pendingShare != null) {
+                    maybeProcessPendingShare()
+                } else {
+                    autoStartProjectionAfterShare()
+                }
+            }
+        }
+    }
+
+    private fun sharedTextItem(text: String): TextItem {
+        val fontSize = when {
+            text.length > 180 -> 42f
+            text.length > 120 -> 52f
+            text.length > 60 -> 68f
+            text.length > 24 -> 84f
+            else -> 96f
+        }
+        return TextItem(
+            text = text,
+            x = outerW / 2f,
+            y = outerH / 2f,
+            fontSize = fontSize,
+            color = android.graphics.Color.WHITE,
+            bold = true,
+            shadow = true
+        )
+    }
+
+    private fun autoStartProjectionAfterShare() {
+        if (!scene.hasContent) return
+        refreshAutoRotation()
+        val display = outerDisplay()
+        val outerReady = DeviceState.query() == "5" &&
+            display != null && display.state == Display.STATE_ON
+        if (outerReady) {
+            if (presentation?.isShowing != true && display != null) {
+                showPresentation(display)
+            }
+            stateApplied = true
+            markProjectionActive(true)
+            statusText = "已投放到外屏（${outerW.toInt()}×${outerH.toInt()}）· 分享内容已显示"
+            return
+        }
+        dismissPresentation()
+        stateApplied = false
+        startProjection()
+    }
+
     private fun newProject() {
         if (busy || textEditing || bgEditing) return
         pendingDeleteProjectId = null
@@ -1283,7 +1473,11 @@ class MainActivity : ComponentActivity() {
         busy = true
         statusText = "正在开启外屏…如弹出 Root 授权请允许"
         thread {
-            val res = if (stateApplied) DeviceState.Result(true, "kept", "") else DeviceState.setConcurrent()
+            val res = if (stateApplied && DeviceState.query() == "5") {
+                DeviceState.Result(true, "kept", "")
+            } else {
+                DeviceState.setConcurrent()
+            }
             Log.i(TAG, "state result=$res")
             if (!res.ok) {
                 runOnUiThread {
@@ -1394,6 +1588,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         displayManager.unregisterDisplayListener(displayListener)
         flushSceneSave()
+        sceneSaveHandler.removeCallbacks(shareRetryRunnable)
         thumbGeneration++
         scene.removeListener(sceneSaveListener)
         projecting = false
@@ -1424,6 +1619,8 @@ class MainActivity : ComponentActivity() {
         private const val PREVIEW_HINT = "点击素材选择焦点 · 双指缩放/旋转 · 双击文字编辑 · 右上角 × 删除"
     }
 }
+
+private data class SharedPayload(val uris: List<Uri>, val text: String?)
 
 private val VIDEO_EXTENSIONS = setOf(
     "mp4", "mkv", "webm", "3gp", "3g2", "mov", "m4v", "ts", "avi", "flv", "vid"
